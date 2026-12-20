@@ -1,3 +1,4 @@
+import os
 import re
 from io import StringIO
 import numpy as np
@@ -8,12 +9,63 @@ import streamlit as st
 from Bio.SeqUtils.ProtParam import ProteinAnalysis
 
 # ==================== PAGE CONFIGURATION ====================
+ICON_FILE = "image_4740be.jpg"
+page_icon = ICON_FILE if os.path.exists(ICON_FILE) else "🧬"
+
 st.set_page_config(
     page_title="PeptiGuard: Peptide Stability Simulator",
-    page_icon="🧬",
+    page_icon=page_icon,
     layout="wide",
 )
 
+# ==================== THEME TOGGLE (WHITE/BLACK) ====================
+with st.sidebar:
+    if os.path.exists(ICON_FILE):
+        st.image(ICON_FILE, width=90)
+    st.title("PeptiGuard")
+    theme_choice = st.radio(
+        "Display Theme:",
+        ["White Background (Black Font)", "Black Background (White Font)"],
+        index=0,
+    )
+    is_dark = theme_choice.startswith("Black")
+
+if is_dark:
+    bg_color = "#0E1117"
+    card_bg = "#1A1D24"
+    font_color = "#FFFFFF"
+    grid_color = "#2C313A"
+    plotly_template = "plotly_dark"
+else:
+    bg_color = "#FFFFFF"
+    card_bg = "#F7F9FC"
+    font_color = "#000000"
+    grid_color = "#E2E8F0"
+    plotly_template = "plotly_white"
+
+st.markdown(
+    f"""
+    <style>
+        .stApp {{
+            background-color: {bg_color};
+            color: {font_color};
+        }}
+        section[data-testid="stSidebar"] {{
+            background-color: {card_bg};
+            color: {font_color};
+        }}
+        h1, h2, h3, h4, h5, h6, p, label, span, div, li {{
+            color: {font_color};
+        }}
+        div[data-testid="stMetricValue"], div[data-testid="stMetricLabel"] {{
+            color: {font_color};
+        }}
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+# ==================== CONSTANTS ====================
 VALID_AA = set("ACDEFGHIKLMNPQRSTVWY")
 STABLE_SERUM_AA = set("EAIL")   # Enriched in longer serum half-life peptides (PlifePred)
 LABILE_SERUM_AA = set("YFGH")   # Enriched in shorter serum half-life peptides (PlifePred)
@@ -50,6 +102,10 @@ def clean_sequence(raw: str):
 
 def sigmoid(x: float) -> float:
     return float(1.0 / (1.0 + np.exp(-np.clip(x, -20, 20))))
+
+
+def serum_score_safe(val):
+    return float(np.clip(val, 0.0, 1.0))
 
 
 def analyze_peptide(raw_seq: str, seq: str) -> dict:
@@ -97,7 +153,6 @@ def analyze_peptide(raw_seq: str, seq: str) -> dict:
     )
     serum_score = round(sigmoid(serum_logit), 4)
 
-    # Overall Combined Stability Score (0 to 100%)
     overall_score = round(((gi_score + serum_score) / 2.0) * 100, 1)
 
     if gi_score >= 0.6 and serum_score >= 0.6:
@@ -128,52 +183,49 @@ def analyze_peptide(raw_seq: str, seq: str) -> dict:
     }
 
 
-def make_degradation_animation(row: pd.Series) -> go.Figure:
-    """Build an interactive animated Plotly figure showing peptide chain stability over time."""
+def make_degradation_animation_24h(row: pd.Series) -> go.Figure:
+    """Animation 1: 24-hour residue-level chain stability & cleavage simulation."""
     seq = row["Sequence"]
     L = len(seq)
     gi_s = row["GI_Stability_Score"]
     serum_s = row["Serum_Stability_Score"]
     cut_positions = set(row["Pepsin_Pos"]) | set(row["Trypsin_Pos"])
 
-    # Timepoints from 0 to 120 minutes
-    times = [0, 15, 30, 60, 90, 120]
-    decay_rate = max(0.002, (1.0 - (gi_s + serum_score_safe(serum_s)) / 2.0) * 0.035)
-    intact_pcts = [round(100.0 * np.exp(-decay_rate * t), 1) for t in times]
+    # 24-hour timepoints (0 to 24 hr)
+    hours = [0, 1, 2, 4, 6, 8, 12, 16, 20, 24]
+    # Exponential decay scaled over 24 hours based on combined stability
+    decay_k = max(0.008, (1.0 - (gi_s + serum_score_safe(serum_s)) / 2.0) * 0.22)
+    intact_pcts = [round(100.0 * np.exp(-decay_k * h), 1) for h in hours]
 
-    # Residue positions along x-axis
     xs = np.arange(L)
     ys = np.zeros(L)
-    colors = []
-    labels = []
+    colors, labels = [], []
     for i, aa in enumerate(seq):
         if i in row["Pepsin_Pos"]:
-            colors.append("#e74c3c")  # Red = Pepsin cut site
+            colors.append("#e74c3c")
             labels.append(f"{aa}{i+1} (Pepsin cut)")
         elif i in row["Trypsin_Pos"]:
-            colors.append("#f39c12")  # Orange = Trypsin cut site
+            colors.append("#f39c12")
             labels.append(f"{aa}{i+1} (Trypsin cut)")
         elif aa == "P":
-            colors.append("#3498db")  # Blue = Proline shield
+            colors.append("#3498db")
             labels.append(f"{aa}{i+1} (Proline shield)")
         elif aa == "C":
-            colors.append("#9b59b6")  # Purple = Cysteine rigidifier
+            colors.append("#9b59b6")
             labels.append(f"{aa}{i+1} (Cysteine)")
         else:
-            colors.append("#2ecc71")  # Green = Stable residue
+            colors.append("#2ecc71")
             labels.append(f"{aa}{i+1} (Stable)")
 
     frames = []
-    rng = np.random.default_rng(42)
-    for step, (t, pct) in enumerate(zip(times, intact_pcts)):
-        # Animate gentle thermal drift and cleavage separation proportional to degradation
+    for step, (h, pct) in enumerate(zip(hours, intact_pcts)):
         frag_shift = (100.0 - pct) / 100.0
-        cur_y = ys + np.sin(xs * 0.9 + step * 0.8) * (0.25 + frag_shift * 1.4)
+        cur_y = ys + np.sin(xs * 0.9 + step * 0.8) * (0.25 + frag_shift * 1.45)
         cur_x = xs.astype(float).copy()
         for i in range(L):
-            if i in cut_positions and frag_shift > 0.1:
+            if i in cut_positions and frag_shift > 0.08:
                 cur_x[i:] += frag_shift * 0.35
-                cur_y[i] += frag_shift * 0.6 * (1 if i % 2 == 0 else -1)
+                cur_y[i] += frag_shift * 0.65 * (1 if i % 2 == 0 else -1)
 
         frames.append(
             go.Frame(
@@ -184,16 +236,16 @@ def make_degradation_animation(row: pd.Series) -> go.Figure:
                         mode="markers+text+lines",
                         text=list(seq),
                         textposition="middle center",
-                        textfont=dict(color="white", size=12, family="monospace"),
+                        textfont=dict(color="#FFFFFF", size=12, family="monospace"),
                         hovertext=labels,
                         hoverinfo="text",
                         line=dict(color="#95a5a6", width=2, dash="dot" if frag_shift > 0.25 else "solid"),
-                        marker=dict(size=30, color=colors, line=dict(width=2, color="white")),
+                        marker=dict(size=30, color=colors, line=dict(width=2, color=font_color)),
                     )
                 ],
-                name=f"{t} min",
+                name=f"{h} hr",
                 layout=go.Layout(
-                    title_text=f"Animated Stability Simulation: {seq} — t = {t} min ({pct:.1f}% Intact Remaining)"
+                    title_text=f"1. 24-Hour Chain Stability: {seq} — t = {h} hr ({pct:.1f}% Intact Remaining)"
                 ),
             )
         )
@@ -201,11 +253,15 @@ def make_degradation_animation(row: pd.Series) -> go.Figure:
     fig = go.Figure(
         data=frames[0].data,
         layout=go.Layout(
-            title=f"Animated Stability Simulation: {seq} — t = 0 min (100.0% Intact Remaining)",
-            xaxis=dict(visible=False, range=[-1, L + 3.5]),
+            template=plotly_template,
+            paper_bgcolor=bg_color,
+            plot_bgcolor=bg_color,
+            font=dict(color=font_color),
+            title=f"1. 24-Hour Chain Stability: {seq} — t = 0 hr (100.0% Intact Remaining)",
+            xaxis=dict(visible=False, range=[-1, L + 3.8]),
             yaxis=dict(visible=False, range=[-2.8, 2.8]),
-            height=300,
-            margin=dict(l=15, r=15, t=55, b=15),
+            height=330,
+            margin=dict(l=15, r=15, t=55, b=20),
             updatemenus=[
                 dict(
                     type="buttons",
@@ -213,11 +269,13 @@ def make_degradation_animation(row: pd.Series) -> go.Figure:
                     y=-0.12,
                     x=0.0,
                     xanchor="left",
+                    font=dict(color=font_color),
+                    bgcolor=card_bg,
                     buttons=[
                         dict(
-                            label="▶ Play Animation",
+                            label="▶ Play 24h",
                             method="animate",
-                            args=[None, {"frame": {"duration": 650, "redraw": True}, "fromcurrent": True}],
+                            args=[None, {"frame": {"duration": 550, "redraw": True}, "fromcurrent": True}],
                         ),
                         dict(
                             label="⏸ Pause",
@@ -231,12 +289,13 @@ def make_degradation_animation(row: pd.Series) -> go.Figure:
                 dict(
                     active=0,
                     y=-0.05,
-                    x=0.28,
-                    len=0.70,
-                    currentvalue={"prefix": "Time: "},
+                    x=0.25,
+                    len=0.72,
+                    currentvalue={"prefix": "Time: ", "font": {"color": font_color}},
+                    font=dict(color=font_color),
                     steps=[
                         dict(
-                            args=[[f.name], {"frame": {"duration": 300, "redraw": True}, "mode": "immediate"}],
+                            args=[[f.name], {"frame": {"duration": 250, "redraw": True}, "mode": "immediate"}],
                             label=f.name,
                             method="animate",
                         )
@@ -250,8 +309,96 @@ def make_degradation_animation(row: pd.Series) -> go.Figure:
     return fig
 
 
-def serum_score_safe(val):
-    return float(np.clip(val, 0.0, 1.0))
+def make_kinetic_decay_animation_24h(row: pd.Series) -> go.Figure:
+    """Animation 2: 24-hour animated kinetic survival curves (GI vs. Serum vs. Combined)."""
+    seq = row["Sequence"]
+    gi_s = row["GI_Stability_Score"]
+    serum_s = serum_score_safe(row["Serum_Stability_Score"])
+
+    hours = np.array([0, 1, 2, 4, 6, 8, 12, 16, 20, 24], dtype=float)
+    k_gi = max(0.005, (1.0 - gi_s) * 0.25)
+    k_serum = max(0.005, (1.0 - serum_s) * 0.20)
+    k_comb = max(0.008, (k_gi + k_serum) / 2.0)
+
+    gi_curve = np.round(100.0 * np.exp(-k_gi * hours), 1)
+    serum_curve = np.round(100.0 * np.exp(-k_serum * hours), 1)
+    comb_curve = np.round(100.0 * np.exp(-k_comb * hours), 1)
+
+    frames = []
+    for idx in range(1, len(hours) + 1):
+        h_now = int(hours[idx - 1])
+        frames.append(
+            go.Frame(
+                data=[
+                    go.Scatter(x=hours[:idx], y=gi_curve[:idx], mode="lines+markers", name="GI Tract (%)", line=dict(color="#3498db", width=3)),
+                    go.Scatter(x=hours[:idx], y=serum_curve[:idx], mode="lines+markers", name="Serum Blood (%)", line=dict(color="#2ecc71", width=3)),
+                    go.Scatter(x=hours[:idx], y=comb_curve[:idx], mode="lines+markers", name="Combined (%)", line=dict(color="#e67e22", width=3, dash="dash")),
+                ],
+                name=f"{h_now} hr",
+                layout=go.Layout(
+                    title_text=f"2. 24-Hour Survival Kinetics: {seq} (t = {h_now} hr)"
+                ),
+            )
+        )
+
+    fig = go.Figure(
+        data=frames[0].data,
+        layout=go.Layout(
+            template=plotly_template,
+            paper_bgcolor=bg_color,
+            plot_bgcolor=bg_color,
+            font=dict(color=font_color),
+            title=f"2. 24-Hour Survival Kinetics: {seq} (t = 0 hr)",
+            xaxis=dict(title="Time (Hours)", range=[0, 24.8], gridcolor=grid_color, color=font_color),
+            yaxis=dict(title="Intact Peptide Remaining (%)", range=[0, 108], gridcolor=grid_color, color=font_color),
+            height=330,
+            margin=dict(l=45, r=20, t=55, b=20),
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, font=dict(color=font_color)),
+            updatemenus=[
+                dict(
+                    type="buttons",
+                    showactive=False,
+                    y=-0.22,
+                    x=0.0,
+                    xanchor="left",
+                    font=dict(color=font_color),
+                    bgcolor=card_bg,
+                    buttons=[
+                        dict(
+                            label="▶ Play Curves",
+                            method="animate",
+                            args=[None, {"frame": {"duration": 450, "redraw": True}, "fromcurrent": True}],
+                        ),
+                        dict(
+                            label="⏸ Pause",
+                            method="animate",
+                            args=[[None], {"frame": {"duration": 0, "redraw": False}, "mode": "immediate"}],
+                        ),
+                    ],
+                )
+            ],
+            sliders=[
+                dict(
+                    active=0,
+                    y=-0.16,
+                    x=0.25,
+                    len=0.72,
+                    currentvalue={"prefix": "Time: ", "font": {"color": font_color}},
+                    font=dict(color=font_color),
+                    steps=[
+                        dict(
+                            args=[[f.name], {"frame": {"duration": 200, "redraw": True}, "mode": "immediate"}],
+                            label=f.name,
+                            method="animate",
+                        )
+                        for f in frames
+                    ],
+                )
+            ],
+        ),
+        frames=frames,
+    )
+    return fig
 
 
 def parse_peptides(raw_lines):
@@ -271,14 +418,21 @@ def parse_peptides(raw_lines):
 
 
 # ==================== APP HEADER & SUMMARY ====================
-st.title("🧬 PeptiGuard — Peptide Stability & Degradation Simulator")
-st.markdown(
-    """
-    **Tool Summary:** **PeptiGuard** screens peptide lists for **Gastrointestinal (GI) Stability** and **Serum (Blood) Stability**,
-    calculates core physicochemical properties (**Length**, **Molecular Weight [MW]**, and **Isoelectric Point [pKI / pI]**),
-    and lets you **click into any peptide** to play an interactive residue-level degradation animation alongside its stability metrics.
-    """
-)
+h_col1, h_col2 = st.columns([0.1, 0.9])
+with h_col1:
+    if os.path.exists(ICON_FILE):
+        st.image(ICON_FILE, width=80)
+    else:
+        st.markdown("# 🧬")
+with h_col2:
+    st.title("PeptiGuard — 24-Hour Peptide Stability Simulator")
+    st.markdown(
+        """
+        **Tool Summary:** **PeptiGuard** screens peptide lists for **Gastrointestinal (GI) Stability** and **Serum (Blood) Stability**,
+        calculates **Length**, **Molecular Weight (MW)**, and **Isoelectric Point (pKI / pI)**, and lets you **click into any peptide**
+        to view two synchronized **24-hour stability animations** (chain degradation & kinetic survival curves).
+        """
+    )
 
 # ==================== SIDEBAR INPUTS ====================
 with st.sidebar:
@@ -303,8 +457,8 @@ with st.sidebar:
                 raw_input = StringIO(up.getvalue().decode("utf-8", errors="ignore")).read().splitlines()
 
     st.markdown("---")
-    st.caption("Legend for Animation Colors:")
-    st.markdown("🟢 Stable residue  |  🔵 Proline shield  |  🟣 Cysteine  |  🟠 Trypsin cut  |  🔴 Pepsin cut")
+    st.caption("Residue Color Key:")
+    st.markdown("🟢 Stable | 🔵 Proline shield | 🟣 Cysteine | 🟠 Trypsin cut | 🔴 Pepsin cut")
 
 if not raw_input:
     st.info("Paste sequences or upload a `.csv`/`.txt`/`.fasta` file in the sidebar to begin.")
@@ -341,7 +495,6 @@ selection = st.dataframe(
     hide_index=True,
 )
 
-# CSV Download Button
 export_cols = display_cols + ["Pepsin_Cuts", "Trypsin_Cuts", "Instability_Index", "GRAVY", "NetCharge_pH7.4"]
 csv_data = df_all[export_cols].to_csv(index=False).encode("utf-8")
 st.download_button(
@@ -352,43 +505,44 @@ st.download_button(
     type="primary",
 )
 
-# ==================== CLICKED PEPTIDE INSPECTOR + ANIMATION ====================
+# ==================== CLICKED PEPTIDE INSPECTOR + TWO 24H ANIMATIONS ====================
 selected_rows = selection.selection.rows if selection and selection.selection else []
 selected_idx = selected_rows[0] if selected_rows else 0
 selected_row = df_all.iloc[selected_idx]
 
 st.markdown("---")
-st.subheader(f"🔬 Detailed View & Stability Animation: `{selected_row['Sequence']}`")
+st.subheader(f"🔬 Detailed View & 24-Hour Animations: `{selected_row['Sequence']}`")
 
-left_col, right_col = st.columns([1.0, 1.5])
-with left_col:
-    st.markdown(f"**Status:** `{selected_row['Status']}`")
-    m1, m2 = st.columns(2)
-    m1.metric("Length", f"{selected_row['Length']} aa")
-    m2.metric("MW", f"{selected_row['MW (Da)']} Da")
-    m3, m4 = st.columns(2)
-    m3.metric("pKI (pI)", f"{selected_row['pKI (pI)']}")
-    m4.metric("Overall Score", f"{selected_row['Overall_Stability_%']}%")
-    m5, m6 = st.columns(2)
-    m5.metric("GI Stability", f"{selected_row['GI_Stability_Score']:.3f}")
-    m6.metric("Serum Stability", f"{selected_row['Serum_Stability_Score']:.3f}")
-    st.markdown(
-        f"""
-        * **Pepsin Cut Sites (Stomach):** `{selected_row['Pepsin_Cuts']}`
-        * **Trypsin Cut Sites (Intestine):** `{selected_row['Trypsin_Cuts']}`
-        * **N-Terminal Labile Flag:** `{"Yes" if selected_row['N_Term_Labile'] else "No"}`
-        * **C-Terminal Labile Flag:** `{"Yes" if selected_row['C_Term_Labile'] else "No"}`
-        * **Instability Index:** `{selected_row['Instability_Index']}`
-        """
-    )
+m1, m2, m3, m4, m5, m6 = st.columns(6)
+m1.metric("Length", f"{selected_row['Length']} aa")
+m2.metric("MW", f"{selected_row['MW (Da)']} Da")
+m3.metric("pKI (pI)", f"{selected_row['pKI (pI)']}")
+m4.metric("GI Stability", f"{selected_row['GI_Stability_Score']:.3f}")
+m5.metric("Serum Stability", f"{selected_row['Serum_Stability_Score']:.3f}")
+m6.metric("Overall Score", f"{selected_row['Overall_Stability_%']}%")
 
-with right_col:
-    st.plotly_chart(make_degradation_animation(selected_row), width="stretch")
+st.markdown(
+    f"**Status:** `{selected_row['Status']}` &nbsp;|&nbsp; "
+    f"**Pepsin Cuts:** `{selected_row['Pepsin_Cuts']}` &nbsp;|&nbsp; "
+    f"**Trypsin Cuts:** `{selected_row['Trypsin_Cuts']}` &nbsp;|&nbsp; "
+    f"**N-Term Labile:** `{'Yes' if selected_row['N_Term_Labile'] else 'No'}` &nbsp;|&nbsp; "
+    f"**C-Term Labile:** `{'Yes' if selected_row['C_Term_Labile'] else 'No'}` &nbsp;|&nbsp; "
+    f"**Instability Index:** `{selected_row['Instability_Index']}`"
+)
 
-# ==================== OVERVIEW CHARTS ====================
+# Two 24-hour animations side-by-side
+anim_col1, anim_col2 = st.columns(2)
+with anim_col1:
+    st.plotly_chart(make_degradation_animation_24h(selected_row), width="stretch")
+with anim_col2:
+    st.plotly_chart(make_kinetic_decay_animation_24h(selected_row), width="stretch")
+
+# ==================== OVERVIEW CHARTS (2x2 SIDE-BY-SIDE & UP-DOWN GRID) ====================
+st.markdown("---")
 st.subheader("📊 Library-Wide Stability Overview")
-c_left, c_right = st.columns(2)
-with c_left:
+
+row1_left, row1_right = st.columns(2)
+with row1_left:
     fig_scatter = px.scatter(
         df_all,
         x="GI_Stability_Score",
@@ -397,15 +551,53 @@ with c_left:
         size="MW (Da)",
         hover_data=["Sequence", "Length", "pKI (pI)", "Overall_Stability_%"],
         title="GI Stability vs. Serum Stability Map",
+        template=plotly_template,
     )
+    fig_scatter.update_layout(paper_bgcolor=bg_color, plot_bgcolor=bg_color, font=dict(color=font_color))
     st.plotly_chart(fig_scatter, width="stretch")
 
-with c_right:
+with row1_right:
     fig_bar = px.bar(
         df_all.head(min(15, len(df_all))),
         x="Sequence",
         y=["GI_Stability_Score", "Serum_Stability_Score"],
         barmode="group",
         title="Top 15 Peptides: GI vs. Serum Stability Scores",
+        template=plotly_template,
     )
+    fig_bar.update_layout(paper_bgcolor=bg_color, plot_bgcolor=bg_color, font=dict(color=font_color))
     st.plotly_chart(fig_bar, width="stretch")
+
+row2_left, row2_right = st.columns(2)
+with row2_left:
+    fig_mw_pi = px.scatter(
+        df_all,
+        x="Length",
+        y="pKI (pI)",
+        color="Overall_Stability_%",
+        size="MW (Da)",
+        hover_data=["Sequence", "GI_Stability_Score", "Serum_Stability_Score"],
+        title="Length vs. pKI (pI) Colored by Overall Stability",
+        template=plotly_template,
+    )
+    fig_mw_pi.update_layout(paper_bgcolor=bg_color, plot_bgcolor=bg_color, font=dict(color=font_color))
+    st.plotly_chart(fig_mw_pi, width="stretch")
+
+with row2_right:
+    melted = df_all.melt(
+        id_vars=["Sequence"],
+        value_vars=["GI_Stability_Score", "Serum_Stability_Score"],
+        var_name="Stability_Type",
+        value_name="Score",
+    )
+    fig_box = px.box(
+        melted,
+        x="Stability_Type",
+        y="Score",
+        color="Stability_Type",
+        points="all",
+        title="Distribution of GI & Serum Stability Scores",
+        template=plotly_template,
+    )
+    fig_box.update_layout(paper_bgcolor=bg_color, plot_bgcolor=bg_color, font=dict(color=font_color))
+    st.plotly_chart(fig_box, width="stretch")
