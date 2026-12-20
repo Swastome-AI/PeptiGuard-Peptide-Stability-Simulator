@@ -18,7 +18,7 @@ st.set_page_config(
     layout="wide",
 )
 
-# ==================== THEME TOGGLE (WHITE/BLACK) ====================
+# ==================== THEME TOGGLE (SKY-BLUE UNIVERSAL + HIGH CONTRAST) ====================
 with st.sidebar:
     if os.path.exists(ICON_FILE):
         st.image(ICON_FILE, width=90)
@@ -30,35 +30,71 @@ with st.sidebar:
     )
     is_dark = theme_choice.startswith("Black")
 
+# Sky-Blue accent works crisply on BOTH light and dark backgrounds
+SKY_BLUE = "#0284C7"       # Strong sky blue for titles/accents on white
+SKY_BLUE_DARK = "#38BDF8"  # Bright sky blue for titles/accents on black
+
 if is_dark:
     bg_color = "#0E1117"
     card_bg = "#1A1D24"
+    input_bg = "#262B36"
     font_color = "#FFFFFF"
+    accent_color = SKY_BLUE_DARK
     grid_color = "#2C313A"
     plotly_template = "plotly_dark"
 else:
     bg_color = "#FFFFFF"
-    card_bg = "#F7F9FC"
+    card_bg = "#F1F5F9"
+    input_bg = "#FFFFFF"
     font_color = "#000000"
-    grid_color = "#E2E8F0"
+    accent_color = SKY_BLUE
+    grid_color = "#CBD5E1"
     plotly_template = "plotly_white"
 
+# Fix Streamlit's native dark-mode bleed on text areas, inline code badges, and Plotly text
 st.markdown(
     f"""
     <style>
         .stApp {{
-            background-color: {bg_color};
-            color: {font_color};
+            background-color: {bg_color} !important;
+            color: {font_color} !important;
         }}
         section[data-testid="stSidebar"] {{
-            background-color: {card_bg};
-            color: {font_color};
+            background-color: {card_bg} !important;
+            color: {font_color} !important;
         }}
         h1, h2, h3, h4, h5, h6, p, label, span, div, li {{
             color: {font_color};
         }}
-        div[data-testid="stMetricValue"], div[data-testid="stMetricLabel"] {{
-            color: {font_color};
+        /* Fix textarea background & text contrast */
+        textarea {{
+            background-color: {input_bg} !important;
+            color: {font_color} !important;
+            border: 1.5px solid {accent_color} !important;
+            font-size: 14px !important;
+            font-family: monospace !important;
+        }}
+        /* Fix inline code badges (e.g., SLKP, High Stability) */
+        code {{
+            background-color: {card_bg} !important;
+            color: {accent_color} !important;
+            border: 1px solid {accent_color} !important;
+            padding: 2px 6px !important;
+            border-radius: 5px !important;
+            font-weight: 600 !important;
+        }}
+        /* Clean readable KPI metrics */
+        div[data-testid="stMetricValue"] {{
+            color: {accent_color} !important;
+            font-weight: 700 !important;
+        }}
+        div[data-testid="stMetricLabel"] {{
+            color: {font_color} !important;
+            font-weight: 600 !important;
+        }}
+        /* Fix top header bar */
+        header[data-testid="stHeader"] {{
+            background-color: {bg_color} !important;
         }}
     </style>
     """,
@@ -108,6 +144,24 @@ def serum_score_safe(val):
     return float(np.clip(val, 0.0, 1.0))
 
 
+def style_plotly(fig: go.Figure, title_text: str = None) -> go.Figure:
+    """Apply crisp high-contrast sky-blue/black/white typography to every Plotly figure."""
+    layout_kwargs = dict(
+        template=plotly_template,
+        paper_bgcolor=bg_color,
+        plot_bgcolor=bg_color,
+        font=dict(color=font_color, size=13),
+        title_font=dict(color=accent_color, size=16),
+        xaxis=dict(color=font_color, gridcolor=grid_color, tickfont=dict(color=font_color, size=12), title_font=dict(color=font_color, size=13)),
+        yaxis=dict(color=font_color, gridcolor=grid_color, tickfont=dict(color=font_color, size=12), title_font=dict(color=font_color, size=13)),
+        legend=dict(font=dict(color=font_color, size=12)),
+    )
+    if title_text:
+        layout_kwargs["title"] = dict(text=title_text, font=dict(color=accent_color, size=16))
+    fig.update_layout(**layout_kwargs)
+    return fig
+
+
 def analyze_peptide(raw_seq: str, seq: str) -> dict:
     """Compute physicochemical properties, GI stability, and Serum stability."""
     L = len(seq)
@@ -118,7 +172,6 @@ def analyze_peptide(raw_seq: str, seq: str) -> dict:
     instab_idx = round(pa.instability_index(), 2)
     charge_74 = round(pa.charge_at_pH(7.4), 2)
 
-    # Cleavage site analysis
     pepsin_sites = [m.start() for m in re.finditer(r"[FWYL](?!P)", seq)]
     trypsin_sites = [m.start() for m in re.finditer(r"[KR](?!P)", seq)]
     proline_ratio = seq.count("P") / L
@@ -128,7 +181,6 @@ def analyze_peptide(raw_seq: str, seq: str) -> dict:
     n_term_labile = int(seq[0] in "KRWFY")
     c_term_labile = int(seq[-1] in "KR")
 
-    # Score 1: GI Tract Stability Score (0 to 1)
     gi_logit = (
         1.45
         - 0.45 * len(pepsin_sites)
@@ -140,7 +192,6 @@ def analyze_peptide(raw_seq: str, seq: str) -> dict:
     )
     gi_score = round(sigmoid(gi_logit), 4)
 
-    # Score 2: Serum (Blood) Stability Score (0 to 1)
     serum_logit = (
         0.65
         + 2.4 * stable_aa_ratio
@@ -191,9 +242,7 @@ def make_degradation_animation_24h(row: pd.Series) -> go.Figure:
     serum_s = row["Serum_Stability_Score"]
     cut_positions = set(row["Pepsin_Pos"]) | set(row["Trypsin_Pos"])
 
-    # 24-hour timepoints (0 to 24 hr)
     hours = [0, 1, 2, 4, 6, 8, 12, 16, 20, 24]
-    # Exponential decay scaled over 24 hours based on combined stability
     decay_k = max(0.008, (1.0 - (gi_s + serum_score_safe(serum_s)) / 2.0) * 0.22)
     intact_pcts = [round(100.0 * np.exp(-decay_k * h), 1) for h in hours]
 
@@ -202,19 +251,19 @@ def make_degradation_animation_24h(row: pd.Series) -> go.Figure:
     colors, labels = [], []
     for i, aa in enumerate(seq):
         if i in row["Pepsin_Pos"]:
-            colors.append("#e74c3c")
+            colors.append("#ef4444")
             labels.append(f"{aa}{i+1} (Pepsin cut)")
         elif i in row["Trypsin_Pos"]:
-            colors.append("#f39c12")
+            colors.append("#f97316")
             labels.append(f"{aa}{i+1} (Trypsin cut)")
         elif aa == "P":
-            colors.append("#3498db")
+            colors.append("#0284c7")
             labels.append(f"{aa}{i+1} (Proline shield)")
         elif aa == "C":
-            colors.append("#9b59b6")
+            colors.append("#9333ea")
             labels.append(f"{aa}{i+1} (Cysteine)")
         else:
-            colors.append("#2ecc71")
+            colors.append("#16a34a")
             labels.append(f"{aa}{i+1} (Stable)")
 
     frames = []
@@ -236,16 +285,19 @@ def make_degradation_animation_24h(row: pd.Series) -> go.Figure:
                         mode="markers+text+lines",
                         text=list(seq),
                         textposition="middle center",
-                        textfont=dict(color="#FFFFFF", size=12, family="monospace"),
+                        textfont=dict(color="#FFFFFF", size=14, family="monospace"),
                         hovertext=labels,
                         hoverinfo="text",
-                        line=dict(color="#95a5a6", width=2, dash="dot" if frag_shift > 0.25 else "solid"),
-                        marker=dict(size=30, color=colors, line=dict(width=2, color=font_color)),
+                        line=dict(color=accent_color, width=2.5, dash="dot" if frag_shift > 0.25 else "solid"),
+                        marker=dict(size=34, color=colors, line=dict(width=2, color=font_color)),
                     )
                 ],
                 name=f"{h} hr",
                 layout=go.Layout(
-                    title_text=f"1. 24-Hour Chain Stability: {seq} — t = {h} hr ({pct:.1f}% Intact Remaining)"
+                    title=dict(
+                        text=f"1. 24-Hour Chain Stability: {seq} — t = {h} hr ({pct:.1f}% Intact)",
+                        font=dict(color=accent_color, size=15),
+                    )
                 ),
             )
         )
@@ -256,11 +308,14 @@ def make_degradation_animation_24h(row: pd.Series) -> go.Figure:
             template=plotly_template,
             paper_bgcolor=bg_color,
             plot_bgcolor=bg_color,
-            font=dict(color=font_color),
-            title=f"1. 24-Hour Chain Stability: {seq} — t = 0 hr (100.0% Intact Remaining)",
+            font=dict(color=font_color, size=13),
+            title=dict(
+                text=f"1. 24-Hour Chain Stability: {seq} — t = 0 hr (100.0% Intact)",
+                font=dict(color=accent_color, size=15),
+            ),
             xaxis=dict(visible=False, range=[-1, L + 3.8]),
             yaxis=dict(visible=False, range=[-2.8, 2.8]),
-            height=330,
+            height=340,
             margin=dict(l=15, r=15, t=55, b=20),
             updatemenus=[
                 dict(
@@ -269,8 +324,9 @@ def make_degradation_animation_24h(row: pd.Series) -> go.Figure:
                     y=-0.12,
                     x=0.0,
                     xanchor="left",
-                    font=dict(color=font_color),
+                    font=dict(color=font_color, size=12),
                     bgcolor=card_bg,
+                    bordercolor=accent_color,
                     buttons=[
                         dict(
                             label="▶ Play 24h",
@@ -289,10 +345,10 @@ def make_degradation_animation_24h(row: pd.Series) -> go.Figure:
                 dict(
                     active=0,
                     y=-0.05,
-                    x=0.25,
-                    len=0.72,
-                    currentvalue={"prefix": "Time: ", "font": {"color": font_color}},
-                    font=dict(color=font_color),
+                    x=0.26,
+                    len=0.71,
+                    currentvalue={"prefix": "Time: ", "font": {"color": font_color, "size": 12}},
+                    font=dict(color=font_color, size=11),
                     steps=[
                         dict(
                             args=[[f.name], {"frame": {"duration": 250, "redraw": True}, "mode": "immediate"}],
@@ -330,13 +386,16 @@ def make_kinetic_decay_animation_24h(row: pd.Series) -> go.Figure:
         frames.append(
             go.Frame(
                 data=[
-                    go.Scatter(x=hours[:idx], y=gi_curve[:idx], mode="lines+markers", name="GI Tract (%)", line=dict(color="#3498db", width=3)),
-                    go.Scatter(x=hours[:idx], y=serum_curve[:idx], mode="lines+markers", name="Serum Blood (%)", line=dict(color="#2ecc71", width=3)),
-                    go.Scatter(x=hours[:idx], y=comb_curve[:idx], mode="lines+markers", name="Combined (%)", line=dict(color="#e67e22", width=3, dash="dash")),
+                    go.Scatter(x=hours[:idx], y=gi_curve[:idx], mode="lines+markers", name="GI Tract (%)", line=dict(color="#0284c7", width=3)),
+                    go.Scatter(x=hours[:idx], y=serum_curve[:idx], mode="lines+markers", name="Serum Blood (%)", line=dict(color="#16a34a", width=3)),
+                    go.Scatter(x=hours[:idx], y=comb_curve[:idx], mode="lines+markers", name="Combined (%)", line=dict(color="#f97316", width=3, dash="dash")),
                 ],
                 name=f"{h_now} hr",
                 layout=go.Layout(
-                    title_text=f"2. 24-Hour Survival Kinetics: {seq} (t = {h_now} hr)"
+                    title=dict(
+                        text=f"2. 24-Hour Survival Kinetics: {seq} (t = {h_now} hr)",
+                        font=dict(color=accent_color, size=15),
+                    )
                 ),
             )
         )
@@ -347,13 +406,16 @@ def make_kinetic_decay_animation_24h(row: pd.Series) -> go.Figure:
             template=plotly_template,
             paper_bgcolor=bg_color,
             plot_bgcolor=bg_color,
-            font=dict(color=font_color),
-            title=f"2. 24-Hour Survival Kinetics: {seq} (t = 0 hr)",
-            xaxis=dict(title="Time (Hours)", range=[0, 24.8], gridcolor=grid_color, color=font_color),
-            yaxis=dict(title="Intact Peptide Remaining (%)", range=[0, 108], gridcolor=grid_color, color=font_color),
-            height=330,
-            margin=dict(l=45, r=20, t=55, b=20),
-            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, font=dict(color=font_color)),
+            font=dict(color=font_color, size=13),
+            title=dict(
+                text=f"2. 24-Hour Survival Kinetics: {seq} (t = 0 hr)",
+                font=dict(color=accent_color, size=15),
+            ),
+            xaxis=dict(title="Time (Hours)", range=[0, 24.8], gridcolor=grid_color, color=font_color, tickfont=dict(color=font_color, size=12)),
+            yaxis=dict(title="Intact Remaining (%)", range=[0, 108], gridcolor=grid_color, color=font_color, tickfont=dict(color=font_color, size=12)),
+            height=340,
+            margin=dict(l=55, r=20, t=55, b=20),
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, font=dict(color=font_color, size=12)),
             updatemenus=[
                 dict(
                     type="buttons",
@@ -361,8 +423,9 @@ def make_kinetic_decay_animation_24h(row: pd.Series) -> go.Figure:
                     y=-0.22,
                     x=0.0,
                     xanchor="left",
-                    font=dict(color=font_color),
+                    font=dict(color=font_color, size=12),
                     bgcolor=card_bg,
+                    bordercolor=accent_color,
                     buttons=[
                         dict(
                             label="▶ Play Curves",
@@ -381,10 +444,10 @@ def make_kinetic_decay_animation_24h(row: pd.Series) -> go.Figure:
                 dict(
                     active=0,
                     y=-0.16,
-                    x=0.25,
-                    len=0.72,
-                    currentvalue={"prefix": "Time: ", "font": {"color": font_color}},
-                    font=dict(color=font_color),
+                    x=0.26,
+                    len=0.71,
+                    currentvalue={"prefix": "Time: ", "font": {"color": font_color, "size": 12}},
+                    font=dict(color=font_color, size=11),
                     steps=[
                         dict(
                             args=[[f.name], {"frame": {"duration": 200, "redraw": True}, "mode": "immediate"}],
@@ -530,7 +593,6 @@ st.markdown(
     f"**Instability Index:** `{selected_row['Instability_Index']}`"
 )
 
-# Two 24-hour animations side-by-side
 anim_col1, anim_col2 = st.columns(2)
 with anim_col1:
     st.plotly_chart(make_degradation_animation_24h(selected_row), width="stretch")
@@ -550,11 +612,9 @@ with row1_left:
         color="Status",
         size="MW (Da)",
         hover_data=["Sequence", "Length", "pKI (pI)", "Overall_Stability_%"],
-        title="GI Stability vs. Serum Stability Map",
         template=plotly_template,
     )
-    fig_scatter.update_layout(paper_bgcolor=bg_color, plot_bgcolor=bg_color, font=dict(color=font_color))
-    st.plotly_chart(fig_scatter, width="stretch")
+    st.plotly_chart(style_plotly(fig_scatter, "GI Stability vs. Serum Stability Map"), width="stretch")
 
 with row1_right:
     fig_bar = px.bar(
@@ -562,11 +622,10 @@ with row1_right:
         x="Sequence",
         y=["GI_Stability_Score", "Serum_Stability_Score"],
         barmode="group",
-        title="Top 15 Peptides: GI vs. Serum Stability Scores",
+        color_discrete_sequence=["#0284c7", "#38bdf8"],
         template=plotly_template,
     )
-    fig_bar.update_layout(paper_bgcolor=bg_color, plot_bgcolor=bg_color, font=dict(color=font_color))
-    st.plotly_chart(fig_bar, width="stretch")
+    st.plotly_chart(style_plotly(fig_bar, "Top 15 Peptides: GI vs. Serum Stability Scores"), width="stretch")
 
 row2_left, row2_right = st.columns(2)
 with row2_left:
@@ -577,11 +636,10 @@ with row2_left:
         color="Overall_Stability_%",
         size="MW (Da)",
         hover_data=["Sequence", "GI_Stability_Score", "Serum_Stability_Score"],
-        title="Length vs. pKI (pI) Colored by Overall Stability",
+        color_continuous_scale="Blues",
         template=plotly_template,
     )
-    fig_mw_pi.update_layout(paper_bgcolor=bg_color, plot_bgcolor=bg_color, font=dict(color=font_color))
-    st.plotly_chart(fig_mw_pi, width="stretch")
+    st.plotly_chart(style_plotly(fig_mw_pi, "Length vs. pKI (pI) Colored by Overall Stability"), width="stretch")
 
 with row2_right:
     melted = df_all.melt(
@@ -596,8 +654,7 @@ with row2_right:
         y="Score",
         color="Stability_Type",
         points="all",
-        title="Distribution of GI & Serum Stability Scores",
+        color_discrete_sequence=["#0284c7", "#16a34a"],
         template=plotly_template,
     )
-    fig_box.update_layout(paper_bgcolor=bg_color, plot_bgcolor=bg_color, font=dict(color=font_color))
-    st.plotly_chart(fig_box, width="stretch")
+    st.plotly_chart(style_plotly(fig_box, "Distribution of GI & Serum Stability Scores"), width="stretch")
